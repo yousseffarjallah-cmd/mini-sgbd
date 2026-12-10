@@ -5,13 +5,18 @@ Objectif : que chacun de nous deux maîtrise **sa moitié en profondeur**, le
 Le prof demande que « chaque membre explique au moins une partie » et qu'on
 sache « modifier un paramètre et prévoir l'effet » : les deux sont préparés ici.
 
+> Version à jour après la fusion de la branche `corrections-robustesse-optimiseur`
+> (Baouab) : format gros-boutiste, index périmé détecté, optimiseur à base de
+> coût, 42 tests. Les temps cités sont ceux du README (machine de Baouab) ;
+> ils changent d'une machine à l'autre, **les compteurs, eux, sont exacts**.
+
 | | Youssef | Baouab |
 |---|---|---|
 | Tronc commun (§1) | ✅ | ✅ |
 | Étapes | 1, 2, 3, 4 : opérateurs mémoire, stockage disque, blocs | 5, 6, 6 bis, 7 : index, jointures, optimiseur |
-| Fichiers | `projection.py`, `jointure_double_boucle.py`, `table_disque.py`, `full_scan_disque.py`, `experience_blocs.py` | `index_hachage.py`, `jointure_index.py`, `jointure_tri_fusion.py`, `optimiseur.py`, `experience_jointures.py` |
+| Fichiers | `tuple.py`, `projection.py`, `jointure_double_boucle.py`, `table_disque.py`, `full_scan_disque.py`, `experience_blocs.py` | `index_hachage.py`, `jointure_index.py`, `jointure_tri_fusion.py`, `optimiseur.py`, `experience_jointures.py` |
 | Démo à lancer | `python -m bd.main1` (début) + `python -m bd.experience_blocs` | `python -m bd.main1` (fin) + `python -m bd.experience_jointures` + `python -m bd.experience_jointures 1000 1000 10` |
-| Tests à connaître | classes `TestProjection`, `TestJointureDoubleBoucle`, `TestTableDisque`, `TestCompteurs` | classes `TestIndex`, `TestJointures`, `TestOptimiseur` |
+| Tests à connaître | `TestProjection`, `TestJointureDoubleBoucle`, `TestTableDisque`, `TestCompteurs`, `TestTuple`, `TestValidations` | `TestIndex`, `TestJointures`, `TestOptimiseur`, `TestCyclesDeVie`, `TestFraicheurIndex`, `TestOptimiseurCout` |
 
 Méthode conseillée (≈ 2 h chacun) : lire ses fichiers ligne à ligne avec ce
 guide ouvert → lancer sa démo → répondre **à voix haute** aux questions de
@@ -24,7 +29,7 @@ sa partie sans regarder les réponses → s'interroger mutuellement (chacun pose
 
 ### 1.1 Le modèle itérateur open / next / close
 - `open()` : prépare l'exécution (remet un curseur à 0, ouvre un fichier,
-  construit un index si besoin) et **se propage aux sources**.
+  construit ou reconstruit un index si besoin) et **se propage aux sources**.
 - `next()` : renvoie **un** tuple, ou `None` quand c'est fini. C'est le
   consommateur (le haut de l'arbre) qui « tire » les tuples : modèle *pull*.
 - `close()` : libère les ressources (fermer le fichier) et se propage.
@@ -42,14 +47,20 @@ des scans (mémoire ou disque) ou un accès par index.
 - Un tableau d'entiers `att` ; attribut n°0 = `att[0]`.
 - Ajouts que nous avons faits (à savoir justifier, le sujet le demande) :
   `depuis_liste`, `concat` (format de jointure : gauche puis droite),
-  `__eq__` (pour comparer dans les tests). La représentation n'a pas changé.
+  `__eq__` (comparaison par valeur, pour les tests). La représentation n'a
+  pas changé.
+- Un `Tuple` est volontairement **non hachable** (`__hash__ = None`) : il est
+  modifiable et comparé par valeur ; si son hash changeait quand `att`
+  change, il « disparaîtrait » d'un `set` ou d'un `dict`. Pour compter des
+  tuples, on utilise `tuple(t.att)` (c'est ce que font les tests).
 
 ### 1.4 La règle d'architecture du sujet
 « Un opérateur ne doit pas accéder directement aux structures internes de
 sa source. » → la projection, le filtre, les jointures n'appellent que
 `open/next/close` sur leurs sources. Seuls les **scans** (et l'index)
 connaissent le stockage. C'est pour ça qu'un même filtre marche en mémoire
-et sur disque.
+et sur disque. Exception assumée : l'**optimiseur** et le **catalogue**
+inspectent l'arbre (`op.table`, `op.opg`…) — c'est justement leur rôle.
 
 ### 1.5 Les chiffres clés à connaître
 | Quoi | Valeur |
@@ -61,23 +72,26 @@ et sur disque.
 | Comparaisons de la double boucle | Ng × Nd |
 | Blocs lus par la double boucle sur disque | ⌈Ng/T⌉ + Ng × ⌈Nd/T⌉ |
 | Jointure indexée | construction ⌈Nd/T⌉ blocs + Ng recherches + 1 accès direct par résultat |
-| Expérience : 10 000 tuples, bloc 1 → 1000 | 10 000 → 10 blocs ; 31,8 ms → 6,9 ms |
-| Jointures 1000 × 1000 (clés dans [0,500[) | double boucle ≈ 960 ms, index ≈ 10 ms |
+| Expérience : 10 000 tuples, bloc 1 → 1000 | 10 000 → 10 blocs ; 36,0 ms → 15,1 ms |
+| Jointures 1000 × 1000 (clés dans [0,500[) | double boucle ≈ 1 780 ms, index ≈ 13,5 ms |
+| Tests | 42, tous OK |
 
 ### 1.6 Usage de l'IA
-Le sujet impose de le documenter (section 10 du README). Soyez honnêtes à
-l'oral : le prof évalue surtout votre **compréhension**. Phrase type :
-« Le code a été généré avec une IA ; nous l'avons relu, exécuté, testé et
-nous sommes capables d'en expliquer chaque partie et ses limites. »
-**Complétez la section 10 ensemble avant de rendre.**
+Le sujet impose de le documenter. La section 10 du README contient la
+déclaration et un **tableau « à remplir »** (relu / modifié / part de notre
+travail) : **remplissez-le ensemble avant de rendre**, honnêtement. À l'oral,
+le prof évalue surtout votre **compréhension**. Phrase type : « Le code a été
+généré avec une IA ; nous l'avons relu, exécuté, testé et nous sommes
+capables d'en expliquer chaque partie et ses limites. »
 
 ---
 
 ## 2. Partie YOUSSEF — étapes 1 à 4
 
 ### 2.1 `Projection` (`bd/projection.py`)
-- Constructeur : une source + une liste d'indices.
-- `next()` (l.24) : lit un tuple de la source ; s'il est `None` → `None` ;
+- Constructeur : une source + une liste d'indices. Il **refuse** une liste
+  vide ou un indice négatif / non entier (`ValueError`).
+- `next()` (l.30) : lit un tuple de la source ; s'il est `None` → `None` ;
   sinon crée un **nouveau** tuple `[t.att[i] for i in indices]`.
 - `open/close` : transmis à la source.
 
@@ -88,17 +102,19 @@ nous sommes capables d'en expliquer chaque partie et ses limites. »
    `test_table_vide_et_source_intacte` le vérifie.
 2. *Votre projection élimine-t-elle les doublons ?* → Non, ce n'est pas un
    DISTINCT. `[[1,2,3],[1,5,3]]` projeté sur `[2,0]` donne deux fois `[3,1]`.
-   Pour faire un DISTINCT il faudrait un ensemble (`set`) des tuples déjà vus
-   ou trier : ce serait un opérateur **bloquant** / coûteux en mémoire.
+   Pour faire un DISTINCT il faudrait un ensemble des tuples déjà vus
+   (`set` de `tuple(t.att)`) ou un tri : opérateur **bloquant** / coûteux en
+   mémoire.
 3. *Projection sur `[3, 0]` ?* → l'ordre demandé est respecté : `[25, 12]`.
-4. *Que se passe-t-il avec un indice trop grand ?* → `IndexError` Python au
-   premier tuple (pas de vérification au constructeur car la projection ne
-   connaît pas l'arité de sa source : limite assumée).
+4. *Indice invalide ?* → négatif ou liste vide : refusé **au constructeur**.
+   Indice trop grand (ex. 9 pour 4 attributs) : `IndexError` au premier
+   tuple, car la projection ne connaît pas l'arité de sa source (elle ne
+   voit que `next()`) — limite assumée.
 5. *Coût ?* → O(N × k) avec k le nombre d'attributs gardés ; aucune mémoire
    supplémentaire (pipeline).
 
 ### 2.2 `JointureDoubleBoucle` (`bd/jointure_double_boucle.py`)
-Lire `next()` (l.32) avec ce schéma :
+Lire `next()` (l.34) avec ce schéma :
 ```
 boucle :
   si pas de tuple gauche courant : le lire ; si None -> FIN
@@ -109,6 +125,7 @@ boucle :
 - L'état (`courant_g`) est gardé **entre deux appels** à `next()` : c'est ce
   qui permet de renvoyer un résultat puis de reprendre là où on s'était arrêté.
 - Compteur `comparaisons` = Ng × Nd (vérifié : 16 pour 4 × 4).
+- Colonnes de jointure négatives refusées au constructeur.
 
 **Questions probables**
 1. *Il n'y a pas de `rewind()`, comment recommencez-vous la droite ?* →
@@ -132,14 +149,20 @@ boucle :
 
 ### 2.3 `TableDisque` (`bd/table_disque.py`)
 - Format : fichier `.tbl` sans en-tête, entiers signés 4 octets
-  petit-boutistes (`struct "<i"`), tuples à la suite. Métadonnée dans
+  **gros-boutistes** (`struct ">i"`), tuples à la suite. Métadonnée dans
   `.tbl.meta` (texte : le nombre d'attributs A).
-- `nb_tuples()` = taille du fichier / 4A → pas besoin de stocker N.
-- `creer` (écrase et écrit), `depuis_operateur` (matérialise n'importe
-  quel flux, ex. un scan mémoire → copie sur disque), `ajouter` (append).
-- `encoder` / `decoder` : `struct.Struct("<iiiii").pack/unpack_from`.
-- `lire_tuple(f, i)` (l.107) : `seek(offset(i))` puis lecture de 4A octets
+- `nb_tuples()` = taille du fichier / 4A → pas besoin de stocker N ; si la
+  taille n'est pas un multiple de 4A → `IOError` (fichier tronqué).
+- Écriture : `creer` (écrase et écrit), `depuis_operateur` (matérialise
+  n'importe quel flux, ex. un scan mémoire → copie sur disque), `ajouter` et
+  `ajouter_plusieurs` (tout est encodé **avant** d'écrire : si un tuple est
+  invalide, rien n'est écrit → pas de fichier à moitié modifié).
+- `encoder` / `decoder` : `struct.Struct(">iiiii").pack/unpack_from` ; une
+  valeur hors de [−2³¹, 2³¹−1] → `ValueError`.
+- `lire_tuple(f, i)` (l.135) : `seek(offset(i))` puis lecture de 4A octets
   → **accès direct**, utilisé par l'index (partie de Baouab).
+- `signature()` : (taille, date de modification) du fichier — sert à
+  l'index pour savoir si la table a changé (partie de Baouab).
 - `ouvrir_lecture` : `open(..., "rb", buffering=0)`.
 
 **Questions probables**
@@ -150,31 +173,38 @@ boucle :
    la taille du fichier. Alternative valable : un en-tête de 4 octets et
    offset(i) = 4 + i × 4A.
 3. *Pourquoi `struct` / équivalent Java ?* → convertir des entiers en octets
-   binaires de taille fixe ; `<` = little-endian, `i` = int 32 bits signé.
+   binaires de taille fixe ; `>` = gros-boutiste, `i` = int 32 bits signé.
    En Java : `RandomAccessFile` (seek + readInt) ou `DataInputStream`.
-4. *Pourquoi `buffering=0` ?* → par défaut Python lit par paquets de 8 Kio
+4. *Gros-boutiste, pourquoi ?* → c'est l'ordre de `RandomAccessFile` /
+   `DataOutputStream` en Java : un fichier écrit par la version Java se relit
+   tel quel. Le sujet n'impose pas l'ordre ; il se change en une ligne
+   (`ORDRE_OCTETS`). Ex. : 1 s'écrit `00 00 00 01` (gros) et `01 00 00 00`
+   (petit). Il faut juste être **cohérent** en lecture et en écriture.
+5. *Pourquoi `buffering=0` ?* → par défaut Python lit par paquets de 8 Kio
    même si on demande 20 octets : notre compteur de blocs ne voudrait plus
    rien dire. Sans tampon Python, **chaque bloc = un vrai appel système**.
    Conséquence : `read()` peut rendre moins d'octets que demandé, d'où la
    boucle qui complète (`full_scan_disque.py` l.63).
-5. *Limites ?* → que des entiers 32 bits (valeur > 2³¹−1 → erreur struct),
-   pas de suppression/mise à jour, pas d'accès concurrent, pas de pages
-   avec en-tête comme un vrai SGBD.
-6. *Comment avez-vous vérifié ?* → relecture identique à l'écriture (fichier
+6. *Limites ?* → que des entiers 32 bits, pas de suppression/mise à jour,
+   un seul écrivain à la fois, pas de pages avec en-tête comme un vrai SGBD.
+7. *Comment avez-vous vérifié ?* → relecture identique à l'écriture (fichier
    vide, 1 tuple, 57 tuples, tailles de bloc 1/2/10/100), valeurs extrêmes
-   ±2³¹, taille du fichier = N × 4A, premier entier lu octet par octet.
+   ±2³¹, valeur hors plage refusée, fichier tronqué, métadonnée illisible,
+   taille du fichier = N × 4A.
 
 ### 2.4 `FullScanDisque` (`bd/full_scan_disque.py`) — le cœur de l'étape 4
 - Tampon `tampon` (octets bruts d'un bloc) + `pos_tampon` (où on en est).
 - `next()` (l.73) : `appels_next += 1` ; si le tampon est consommé →
   `_charger_bloc()` ; si fin de fichier → `None` ; sinon décoder **un**
   tuple à `pos_tampon` (`tuples_decodes += 1`) et avancer de 4A.
+  `next()` avant `open()` → `RuntimeError`.
 - `_charger_bloc()` (l.56) : lit T × 4A octets ; si vide → `False` (et
   **pas** de `blocs_charges += 1`) ; sinon `blocs_charges += 1`,
   `octets_lus += len`.
+- `open()` rappelé sans `close()` : l'ancien fichier est fermé d'abord.
 - Compteurs **cumulés** à travers les réouvertures (choix), `reset_compteurs()`.
 
-**Les 3 compteurs — question n°4 et n°6 du sujet, à savoir parfaitement**
+**Les 3 compteurs — questions n°4 et n°6 du sujet, à savoir parfaitement**
 | Compteur | Quand il augmente | Parcours complet de N tuples |
 |---|---|---|
 | `appels_next` | à chaque appel du consommateur | N + 1 |
@@ -197,18 +227,20 @@ boucle :
 | T | 1 | 10 | 100 | 500 | 1000 |
 |---|---:|---:|---:|---:|---:|
 | Blocs | 10 000 | 1 000 | 100 | 20 | 10 |
-| Temps (ms) | 31,8 | 9,7 | 7,6 | 7,0 | 6,9 |
+| Temps (ms) | 36,0 | 16,9 | 15,4 | 15,1 | 15,1 |
 
 **Interprétation à savoir dire :**
 - Tuples décodés constant (10 000), blocs = ⌈N/T⌉ exactement.
 - Chaque chargement a un **coût fixe** (appel système + appel Python) : en
-  regroupant, on le paie ⌈N/T⌉ fois au lieu de N → ×3,3 plus rapide de 1 à 10.
+  regroupant, on le paie ⌈N/T⌉ fois au lieu de N → ×2,1 plus rapide de 1 à 10
+  (×3,3 sur une autre machine : 31,8 → 9,7 ms ; l'**allure** est la même).
 - Au-delà de ~100 le temps plafonne : il est dominé par le décodage des
   10 000 tuples (incompressible) et le fichier est en cache mémoire.
 - Sur un vrai disque (sans cache, avec latence), l'écart serait bien plus
   grand. Inconvénient des gros blocs : mémoire du tampon, lecture inutile si
   on s'arrête tôt.
-- Mémoire vs disque : 1,5 ms contre ~7 ms : coût de la lecture + désérialisation.
+- Mémoire vs disque : 4,2 ms contre ~15 ms (≈ 3,5×) : coût de la lecture +
+  désérialisation.
 - On prend la **médiane** de 5 parcours pour lisser le bruit et le 1er
   parcours « à froid ».
 
@@ -228,10 +260,15 @@ boucle :
 ### 3.1 `IndexHachage` (`bd/index_hachage.py`)
 - Structure : `dict[int, list[int]]` = valeur de l'attribut → **numéros**
   des tuples qui ont cette valeur. Ex. du main : `{10: [0, 2], 20: [1], 30: [3]}`.
-- `construire()` (l.34) : **un seul** parcours `FullScanDisque` (blocs de
+- `construire()` (l.35) : **un seul** parcours `FullScanDisque` (blocs de
   100), un compteur `position` qui avance de 1 par tuple,
-  `index.setdefault(valeur, []).append(position)`. Mesure temps, tuples, blocs.
-- `rechercher(v)` (l.51) : `index.get(v, [])` → liste vide si absente.
+  `index.setdefault(valeur, []).append(position)`. Mesure temps, tuples,
+  blocs, et mémorise la `signature()` du fichier.
+- `rechercher(v)` (l.68) : renvoie une **copie** de la liste (`[]` si
+  absente) : l'appelant ne peut pas corrompre l'index.
+- `est_perime()` (l.54) : vrai si la signature du fichier a changé depuis la
+  construction. `assurer_a_jour()` (l.59) : construit ou **reconstruit**
+  l'index si besoin ; appelé par `open()` de `RechercheIndex` et `JointureIndex`.
 - `RechercheIndex` : opérateur de **sélection par index** (équivalent de
   scan + filtre, mais ne relit que les tuples trouvés par `lire_tuple`).
 
@@ -249,23 +286,32 @@ boucle :
    Pour une seule recherche, autant faire un scan + filtre ! L'index est
    rentable s'il sert à beaucoup de recherches (ex. Ng recherches d'une
    jointure) ou est réutilisé entre requêtes.
-5. *Collisions ?* → gérées par le `dict` Python ; deux tuples avec la même
+5. *Et si on ajoute un tuple après avoir construit l'index ?* → les
+   positions deviennent incomplètes ; `est_perime()` le voit (taille et date
+   de modification du fichier ont changé) et l'opérateur reconstruit tout
+   l'index à son `open()` (test `test_jointure_index_voit_les_ajouts`).
+   Limites : reconstruction **complète** (pas de mise à jour incrémentale) ;
+   un appel direct à `rechercher()` sur un index périmé ne reconstruit pas ;
+   la signature repose sur la date du système de fichiers.
+6. *Collisions ?* → gérées par le `dict` Python ; deux tuples avec la même
    valeur ne sont pas une collision mais une entrée avec plusieurs positions.
-6. *Hachage vs B+ ?* → hachage : égalité seulement, O(1). B+ : arbre
+7. *Hachage vs B+ ?* → hachage : égalité seulement, O(1). B+ : arbre
    équilibré, feuilles triées et chaînées → égalité en O(log n) **et
    intervalles** (`A0 BETWEEN 5 AND 9`, `<`), parcours trié. Le hachage ne
    permet pas `WHERE A0 < 5`.
-7. *Limites ?* → index en mémoire, perdu à la fin du programme (non
-   persistant) ; **pas mis à jour** si on fait `table.ajouter()` après sa
-   construction (il faut le reconstruire) ; un seul attribut.
+8. *Autres limites ?* → index en mémoire, perdu à la fin du programme (non
+   persistant) ; un seul attribut.
 
 ### 3.2 `JointureIndex` (`bd/jointure_index.py`)
-- `open()` (l.39) : construit l'index s'il ne l'est pas (coût inclus),
-  ouvre la source externe et le fichier interne.
-- `next()` (l.49) : tant qu'il n'y a plus de position en attente → lire un
+- `open()` (l.41) : ferme d'abord un éventuel ancien fichier, construit ou
+  reconstruit l'index si besoin (coût inclus), ouvre la source externe et
+  le fichier interne (si l'ouverture du fichier échoue, l'externe est
+  refermée).
+- `next()` (l.55) : tant qu'il n'y a plus de position en attente → lire un
   tuple externe, chercher sa clé dans l'index (`recherches += 1`) ; puis
   relire **un** tuple interne par `lire_tuple` (accès direct) et renvoyer la
-  concaténation. Les positions restantes sont gardées pour les appels suivants.
+  concaténation. Les positions restantes sont gardées pour les appels
+  suivants. `next()` avant `open()` → `RuntimeError`.
 - `interne_a_gauche` : sert à l'optimiseur pour garder « gauche puis droite »
   quand l'index est sur la table de gauche.
 
@@ -279,13 +325,13 @@ boucle :
 3. *Est-ce toujours plus rapide ?* → **Non** (le sujet insiste) :
    | Cas (1000 × 1000) | double boucle | index (construction incluse) |
    |---|---:|---:|
-   | clés dans [0,500[, 1 985 résultats | 960 ms | 10 ms |
-   | clés dans [0,10[, 100 309 résultats | 958 ms | 405 ms |
+   | clés dans [0,500[, 1 985 résultats | 1 779 ms | 13,5 ms |
+   | clés dans [0,10[, 100 309 résultats | 1 813 ms | 461 ms |
    Avec peu de valeurs distinctes, chaque clé a ~100 correspondances : on
    fait 100 309 **accès aléatoires** (seek + petite lecture), bien plus chers
    qu'une lecture séquentielle par blocs. Sur un vrai disque ce serait pire.
-   Aussi : si l'externe est minuscule (1 tuple), construire l'index coûte
-   plus que de parcourir l'interne une fois.
+   Aussi : si l'externe est minuscule, construire l'index coûte plus que de
+   parcourir l'interne une fois.
 4. *Quelle table indexer ?* → l'**interne**, celle qu'on cherche ; en
    général la plus grande, et on parcourt la plus petite.
 5. *Ordre des résultats ?* → le même que la double boucle (positions
@@ -294,8 +340,9 @@ boucle :
    résultats (5 dans le main : 4 recherches, 5 relectures).
 
 ### 3.3 `JointureTriFusion` (`bd/jointure_tri_fusion.py`) — facultatif
-- `open()` : lit **toute** chaque source et la trie sur sa clé (`sorted`).
-- `_paquet_suivant()` (l.55) : deux curseurs `ig`, `id` ; clé gauche <
+- `open()` (l.48) : lit **toute** chaque source et la trie sur sa clé
+  (`sorted`) ; la source est refermée même en cas d'erreur (`try/finally`).
+- `_paquet_suivant()` (l.65) : deux curseurs `ig`, `id` ; clé gauche <
   clé droite → avancer gauche ; > → avancer droite ; égales → délimiter le
   paquet de tuples de même clé de chaque côté et produire **leur produit
   cartésien** (gère les clés répétées).
@@ -315,39 +362,72 @@ boucle :
 4. *Ordre des résultats ?* → trié par clé (différent de la double boucle :
    les tests comparent donc des multiensembles avec `Counter`).
 
-### 3.4 `Optimiseur` (`bd/optimiseur.py`) — facultatif
-- `Catalogue` : dictionnaire (fichier de la table, attribut) → index.
-- `optimiser(op)` (l.46) : **récursif**. Pour une `JointureDoubleBoucle` :
-  optimiser d'abord les deux enfants ; chercher un index sur
-  (table droite, cd) et (table gauche, cg) ; si les deux existent, la plus
-  grande table devient interne ; remplacer par `JointureIndex` (avec
-  `interne_a_gauche=True` si l'index est à gauche). Pour un filtre / une
-  projection / autre jointure : reconstruire avec les enfants optimisés.
-- Exemple du main : `Projection(JointureDoubleBoucle(emp, serv, 1, 0), [0,3])`
-  devient `Projection(JointureIndex(emp, index(serv.A0), 1), [0,3])`, même
-  résultat.
+### 3.4 `Optimiseur` (`bd/optimiseur.py`) — facultatif, à base de coût
+- `Catalogue` : dictionnaire (fichier de la table, attribut) → index ;
+  `chercher(op, col)` ne trouve un index que si `op` est **directement** un
+  `FullScanDisque`.
+- `optimiser(op)` (l.126) : **récursif** ; reconstruit filtres, projections
+  et jointures avec leurs enfants optimisés, sans modifier l'arbre d'origine.
+- `_jointure(op)` (l.141), pour chaque `JointureDoubleBoucle` : estime
+  Ng et Nd, puis compare **trois plans** et garde le moins cher (la double
+  boucle gagne les égalités) :
+
+| Plan | Coût estimé (unité : 1 tuple lu séquentiellement et comparé) |
+|---|---|
+| double boucle | Ng × Nd |
+| index à droite (gauche = externe) | Ng + (Ng × Nd / V) × 4 (+ Nd si l'index est à construire) |
+| index à gauche (droite = externe, `interne_a_gauche`) | Nd + (Nd × Ng / V) × 4 (+ Ng si à construire) |
+
+  V = nombre de clés distinctes de l'index ; Next × Nint / V = nombre estimé
+  de résultats (valeurs supposées uniformes) ; **4** = coût d'un accès direct
+  par rapport à un tuple lu en séquentiel (`COUT_ACCES_DIRECT`).
+- `estimer_cardinalite` (l.75) : scan → taille réelle ; filtre → 10 % de sa
+  source ; projection → inchangé ; jointure → Ng × Nd / max(Ng, Nd).
+- `decisions` garde toutes les comparaisons chiffrées, `reecritures` les
+  remplacements faits.
+
+**Les trois cas du `main1` (à savoir refaire au tableau) :**
+| Cas | Double boucle | Index | Décision |
+|---|---:|---:|---|
+| 4 × 4 tuples, V = 3 | 16 | 4 + 4×4/3×4 ≈ 25 | double boucle conservée |
+| 300 × 300, clés dans [0,30[ (index pas encore construit) | 90 000 | 300 + 300×300/30×4 + 300 = 12 600 | jointure indexée |
+| 100 × 100, une seule clé | 10 000 | 100 + 100×100/1×4 + 100 = 40 200 | double boucle conservée |
 
 **Questions probables**
-1. *Comment détecter qu'un index est utilisable ?* → l'enfant doit être
-   **directement** un `FullScanDisque` et le catalogue doit avoir un index
-   sur **cette table et cet attribut** de jointure (index sur un autre
-   attribut → pas de réécriture, testé).
-2. *Pourquoi `interne_a_gauche` ?* → la `JointureIndex` met l'externe
+1. *D'où vient le coefficient 4 ?* → des mesures : double boucle 1 813 ms
+   pour 10⁶ comparaisons ≈ 1,8 µs par comparaison ; index 461 ms pour
+   100 309 résultats ≈ 4,6 µs par accès direct → rapport ≈ 2,5 à 4 selon la
+   machine ; on prend 4, **prudent** (on préfère la double boucle en cas de
+   doute, elle ne dépend d'aucun index).
+2. *Pourquoi ne pas toujours prendre l'index ?* → le sujet dit « lorsque
+   c'est possible **et pertinent** » ; les mesures montrent que l'index perd
+   quand la clé est peu sélective (beaucoup de correspondances = beaucoup
+   d'accès aléatoires) ou quand les tables sont minuscules.
+3. *Comment l'optimiseur connaît-il V ?* → il lui faut l'index construit :
+   `_preparer` le construit si besoin (ce sont les « statistiques » d'un vrai
+   SGBD) et compte alors Nint en plus dans le coût. Effet de bord à
+   signaler : optimiser peut lancer une construction d'index.
+4. *Pourquoi `interne_a_gauche` ?* → la `JointureIndex` met l'externe
    d'abord ; si on indexe la gauche, l'externe est la droite, il faut
    inverser pour que le plan optimisé produise **exactement** le même
    format de tuple (les projections au-dessus utilisent des indices !).
-3. *Limites ?* → pas de modèle de coût (on remplace dès que possible, même
-   dans le cas peu sélectif où ce n'est pas rentable — cf. 405 ms), ne voit
-   pas un index si un filtre est entre la jointure et le scan, ne réordonne
-   pas les jointures, ne pousse pas les sélections vers le bas.
-4. *Comment vérifier qu'il est correct ?* → exécuter le plan initial et le
-   plan optimisé et comparer les résultats (`TestOptimiseur`).
+5. *Limites ?* → cardinalités heuristiques (10 % par filtre, uniformité) ;
+   un index n'est vu que s'il est **directement** sous la jointure (un
+   filtre intercalé le masque) ; ne compare pas le tri-fusion ; ne réordonne
+   pas les jointures ; ne pousse pas les sélections vers le bas.
+6. *Comment vérifier qu'il est correct ?* → exécuter le plan initial et le
+   plan optimisé et comparer les résultats (`TestOptimiseur`, et le main
+   vérifie 2 958 tuples des deux côtés pour 300 × 300) ; `TestOptimiseurCout`
+   vérifie les décisions dans les deux sens.
 
 ### 3.5 Les tests (`tests/test_bd.py`)
-23 tests. Principe : comparer chaque jointure à une **référence** écrite en
+42 tests. Principe : comparer chaque jointure à une **référence** écrite en
 une ligne (`jointure_reference` : double compréhension de listes), sur des
 cas fixés **et** sur des tables aléatoires (graine fixée pour la
-reproductibilité). Lancer : `python -m unittest discover -s tests -v`.
+reproductibilité). S'y ajoutent : validations (indices, colonnes, valeurs
+hors plage), cycles de vie (`next` avant `open`, double `open`, réutilisation
+après `close`), fraîcheur de l'index, décisions de l'optimiseur.
+Lancer : `python -m unittest discover -s tests -v`.
 
 ---
 
@@ -358,30 +438,37 @@ reproductibilité). Lancer : `python -m unittest discover -s tests -v`.
 2. Combien de blocs pour 10 000 tuples avec 7 tuples par bloc ? (1429)
 3. Offset du tuple n°42 si A = 5 ? (840)
 4. Coût de la double boucle ? (Ng × Nd)
+5. Comment s'écrit l'entier 1 dans le fichier ? (`00 00 00 01`, gros-boutiste)
 
 À Youssef (sur la partie de Baouab) :
 1. Que contient l'index pour la table serv du main ? (`{10:[0,2], 20:[1], 30:[3]}`)
 2. Pourquoi la jointure indexée n'est-elle pas toujours plus rapide ?
 3. Le tri-fusion a-t-il besoin d'un index ? (non, d'un tri)
-4. Que fait l'optimiseur si l'index est sur la mauvaise colonne ? (rien)
+4. Pourquoi l'optimiseur garde la double boucle sur les tables 4 × 4 ? (16 < 25)
+5. Que se passe-t-il si on ajoute un tuple après avoir construit l'index ?
+   (index périmé détecté, reconstruit à l'`open()`)
 
 ## 5. Questions « pièges » que le prof peut poser à n'importe qui
 - *Pourquoi `next()` renvoie `None` et pas une exception ?* → convention du
   sujet (Java : `null`) ; le consommateur boucle `while (t := op.next()) is not None`.
-- *Que se passe-t-il si on appelle `next()` avant `open()` ?* → mémoire :
-  marche par hasard (position initialisée à 0) ; disque : `RuntimeError`
-  explicite.
+- *Que se passe-t-il si on appelle `next()` avant `open()` ?* → scan disque,
+  jointure indexée, tri-fusion, recherche par index : `RuntimeError`
+  explicite. Scan mémoire fourni : marche par hasard (position initialisée
+  à 0 dans le constructeur).
 - *Peut-on parcourir deux fois ?* → oui, `open()` remet au début (testé).
+- *Et si on appelle `open()` deux fois sans `close()` ?* → l'ancien fichier
+  est fermé d'abord : pas de fuite de descripteurs (testé).
 - *Pourquoi la double boucle doit-elle rouvrir la droite alors que la
   gauche n'est lue qu'une fois ?* → la gauche est la boucle externe.
 - *Où est le « pipeline » cassé ?* → tri-fusion (bloquant), construction de
   l'index (lit tout avant de produire).
 - *Que mesure vraiment votre temps ?* → temps « mur » (`perf_counter`) d'un
   parcours, médiane de 5, fichier probablement en cache OS : ce n'est pas
-  le temps d'accès disque réel.
+  le temps d'accès disque réel. D'où des chiffres différents selon la machine.
 - *Améliorations possibles ?* → gestionnaire de tampons partagé (LRU), index
-  B+ persistant, jointure par hachage (construire une table de hachage sur
-  la petite relation à la volée), modèle de coût dans l'optimiseur.
+  B+ persistant et mis à jour incrémentalement, jointure par hachage
+  (construire une table de hachage sur la petite relation à la volée),
+  statistiques plus fines (histogrammes) pour l'optimiseur.
 
 ## 6. Déroulé de démo proposé (≈ 5 min)
 1. **Youssef** : `python -m bd.main1` → montrer filtre, projection
@@ -390,8 +477,10 @@ reproductibilité). Lancer : `python -m unittest discover -s tests -v`.
    T = 3 ; cumul après réouverture). Puis `python -m bd.experience_blocs` et
    commenter le tableau.
 2. **Baouab** : suite de la sortie de `main1` → index, `RechercheIndex`,
-   jointure indexée (4 recherches, 5 relectures), tri-fusion, plan optimisé.
-   Puis `python -m bd.experience_jointures` et
+   jointure indexée (4 recherches, 5 relectures), tri-fusion, puis les
+   **trois décisions de l'optimiseur** (16 vs 25 : on garde ; 90 000 vs
+   12 600 : index ; 10 000 vs 40 200 : on garde). Puis
+   `python -m bd.experience_jointures` et
    `python -m bd.experience_jointures 1000 1000 10` pour montrer que
-   l'index n'est pas toujours rentable.
-3. Les deux : `python -m unittest discover -s tests -v` (23 OK).
+   l'index n'est pas toujours rentable — ce qui justifie le modèle de coût.
+3. Les deux : `python -m unittest discover -s tests -v` (42 OK).
