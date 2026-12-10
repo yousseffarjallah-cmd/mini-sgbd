@@ -25,6 +25,7 @@ class IndexHachage:
         self.taille_bloc = taille_bloc
         self.index: dict[int, list[int]] = {}
         self.construit = False
+        self._signature = None   # état du fichier au moment de la construction
         # coût de construction (à prendre en compte dans l'analyse, étape 6)
         self.tuples_parcourus = 0
         self.blocs_construction = 0
@@ -35,6 +36,7 @@ class IndexHachage:
         """Un seul parcours séquentiel de la table (par blocs)."""
         debut = time.perf_counter()
         self.index = {}
+        signature = self.table.signature()   # avant le parcours
         scan = FullScanDisque(self.table, self.taille_bloc)
         scan.open()
         position = 0
@@ -46,14 +48,30 @@ class IndexHachage:
         self.blocs_construction = scan.blocs_charges
         self.temps_construction = time.perf_counter() - debut
         self.construit = True
+        self._signature = signature
         return self
 
+    def est_perime(self) -> bool:
+        """Vrai si le fichier a changé depuis la construction (ex. ajout d'un
+        tuple) : les positions de l'index ne sont alors plus fiables."""
+        return self.construit and self.table.signature() != self._signature
+
+    def assurer_a_jour(self) -> bool:
+        """Construit l'index s'il n'existe pas ou s'il est périmé. Renvoie True
+        si une (re)construction a eu lieu : son coût fait alors partie du
+        coût de l'opérateur qui l'a demandée."""
+        if not self.construit or self.est_perime():
+            self.construire()
+            return True
+        return False
+
     def rechercher(self, valeur: int) -> list[int]:
-        """Recherche par égalité : positions des tuples (liste vide si absente)."""
+        """Recherche par égalité : positions des tuples (liste vide si absente).
+        Renvoie une COPIE : modifier le résultat ne peut pas corrompre l'index."""
         if not self.construit:
             raise RuntimeError("index non construit : appeler construire()")
         self.recherches += 1
-        return self.index.get(valeur, [])
+        return list(self.index.get(valeur, ()))
 
     def nb_cles(self) -> int:
         return len(self.index)
@@ -74,13 +92,15 @@ class RechercheIndex(Operateur):
         self.i = 0
 
     def open(self) -> None:
-        if not self.index.construit:
-            self.index.construire()
+        self.close()                 # open() sans close() : pas de fuite de fichier
+        self.index.assurer_a_jour()  # construit ou reconstruit si périmé
         self.f = self.index.table.ouvrir_lecture()
         self.positions = self.index.rechercher(self.valeur)
         self.i = 0
 
     def next(self) -> Optional[Tuple]:
+        if self.f is None:
+            raise RuntimeError("next() appelé avant open()")
         if self.i >= len(self.positions):
             return None
         t = self.index.table.lire_tuple(self.f, self.positions[self.i])
@@ -91,6 +111,7 @@ class RechercheIndex(Operateur):
         if self.f is not None:
             self.f.close()
             self.f = None
+        self.positions, self.i = [], 0
 
     def __str__(self) -> str:
         return f"RechercheIndex({self.index}, ={self.valeur})"

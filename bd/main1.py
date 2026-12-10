@@ -105,6 +105,7 @@ def main() -> None:
                  JointureTriFusion(FullScanDisque(emp_d, 2),
                                    FullScanDisque(serv_d, 2), 1, 0))
 
+        # --- Étape 7 : optimiseur à base de coût ------------------------------
         cat = Catalogue()
         cat.enregistrer(idx)
         plan = Projection(JointureDoubleBoucle(FullScanDisque(emp_d, 2),
@@ -112,10 +113,54 @@ def main() -> None:
                           [0, 3])
         opt = Optimiseur(cat)
         nouveau = opt.optimiser(plan)
-        print("\n=== Étape 7 : optimiseur")
+        print("\n=== Étape 7 : optimiseur, très petites tables (4 x 4 tuples)")
         print("   plan initial :", plan)
         print("   plan optimisé:", nouveau)
-        executer("Étape 7 : exécution du plan optimisé (id_employe, etage)", nouveau)
+        print("   décision     :", opt.decisions[-1])
+        print("   (à cette taille la double boucle coûte moins qu'un accès par"
+              " l'index : pas de réécriture)")
+
+        # tables plus grandes : l'index devient rentable
+        a, b = TableMemoire(2), TableMemoire(2)
+        a.randomize(300, 30)
+        b.randomize(300, 30)
+        a_d = TableDisque.depuis_operateur(os.path.join(rep, "a.tbl"), 2,
+                                           FullScanTableMemoire(a))
+        b_d = TableDisque.depuis_operateur(os.path.join(rep, "b.tbl"), 2,
+                                           FullScanTableMemoire(b))
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(b_d, 0))
+        plan = Projection(JointureDoubleBoucle(FullScanDisque(a_d, 50),
+                                               FullScanDisque(b_d, 50), 1, 0),
+                          [0, 3])
+        opt = Optimiseur(cat)
+        nouveau = opt.optimiser(plan)
+        print("\n=== Étape 7 : optimiseur, tables de 300 tuples, clés dans [0, 30[")
+        print("   plan initial :", plan)
+        print("   plan optimisé:", nouveau)
+        print("   décision     :", opt.decisions[-1])
+        n1 = executer("Étape 7 : plan initial", plan, afficher=False)
+        n2 = executer("Étape 7 : plan optimisé", nouveau, afficher=False)
+        assert n1 == n2, "le plan optimisé doit donner le même nombre de tuples"
+
+        # clé unique : l'index ne sert à rien, l'optimiseur le voit
+        c, e = TableMemoire(2), TableMemoire(2)
+        for _ in range(100):
+            c.ajouter([7, 7])
+            e.ajouter([7, 7])
+        c_d = TableDisque.depuis_operateur(os.path.join(rep, "c.tbl"), 2,
+                                           FullScanTableMemoire(c))
+        e_d = TableDisque.depuis_operateur(os.path.join(rep, "e.tbl"), 2,
+                                           FullScanTableMemoire(e))
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(e_d, 0))
+        plan = JointureDoubleBoucle(FullScanDisque(c_d, 50),
+                                    FullScanDisque(e_d, 50), 1, 0)
+        opt = Optimiseur(cat)
+        nouveau = opt.optimiser(plan)
+        print("\n=== Étape 7 : optimiseur, une seule clé (toutes les lignes se joignent)")
+        print("   décision     :", opt.decisions[-1])
+        assert nouveau is not plan and not isinstance(nouveau, JointureIndex)
 
 
 if __name__ == "__main__":

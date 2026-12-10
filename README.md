@@ -2,7 +2,7 @@
 
 Opérateurs relationnels, stockage disque par blocs, index par hachage,
 jointures et optimiseur simplifié. Étapes 1 à 6 réalisées, ainsi que les
-étapes facultatives 6 bis (tri-fusion) et 7 (optimiseur).
+étapes facultatives 6 bis (tri-fusion) et 7 (optimiseur à base de coût).
 
 ## 1. Exécution
 
@@ -12,7 +12,7 @@ d'étape de compilation : toutes les commandes se lancent **depuis ce dossier**.
 | Commande | Rôle |
 |---|---|
 | `python -m bd.main1` | exemples d'exécution de tous les opérateurs (sortie : `exemples_execution.txt`) |
-| `python -m unittest discover -s tests -v` | 23 tests unitaires (cas limites compris) |
+| `python -m unittest discover -s tests -v` | 42 tests unitaires (cas limites, erreurs, fuites de fichiers, index périmé, optimiseur) |
 | `python -m bd.experience_blocs [N] [répétitions]` | expérience 4.3 (N = 10 000 par défaut ; sortie : `resultats_blocs.txt`) |
 | `python -m bd.experience_jointures [Ng] [Nd] [nb_clés]` | comparaison des jointures (sortie : `resultats_jointures.txt`) |
 
@@ -30,7 +30,7 @@ Sous Windows, si la console affiche mal les accents : `$env:PYTHONIOENCODING="ut
 | `index_hachage.py` | `IndexHachage`, `RechercheIndex` (sélection par l'index) | 5 |
 | `jointure_index.py` | `JointureIndex` | 6 |
 | `jointure_tri_fusion.py` | `JointureTriFusion` | 6 bis |
-| `optimiseur.py` | `Catalogue`, `Optimiseur` | 7 |
+| `optimiseur.py` | `Catalogue`, `Optimiseur` (modèle de coût), `estimer_cardinalite` | 7 |
 
 Tous les nouveaux opérateurs implémentent `Operateur` et ne consomment leurs
 sources que par `open()/next()/close()`. On peut donc enchaîner, par exemple,
@@ -39,7 +39,10 @@ sources que par `open()/next()/close()`. On peut donc enchaîner, par exemple,
 **Modifications des classes fournies** (toutes rétro-compatibles) :
 - `Tuple` : ajout de `depuis_liste`, `concat` (format de jointure : gauche puis
   droite), `__eq__` et `__repr__`. Ces ajouts évitent de dupliquer du code et
-  rendent les tests lisibles ; la représentation `att` est inchangée.
+  rendent les tests lisibles ; la représentation `att` est inchangée. Comme un
+  `Tuple` est mutable et comparé par valeur, il n'est volontairement **pas
+  hachable** (`__hash__ = None`) : un hash qui change avec `att` corromprait
+  un `set` ou un `dict`. Pour compter des tuples, on utilise `tuple(t.att)`.
 - `TableMemoire` : `randomize(n, max_valeur=10)` sert à régler la sélectivité
   dans les expériences ; `ajouter(liste)` sert à construire des cas de test précis.
 
@@ -60,13 +63,22 @@ sources que par `open()/next()/close()`. On peut donc enchaîner, par exemple,
 
 - **`<nom>.tbl`** : les tuples sont écrits les uns à la suite des autres,
   sans en-tête. Chaque attribut est un entier signé de 4 octets,
-  petit-boutiste (`struct '<i'`). Un tuple de A attributs occupe 4A octets et
+  **gros-boutiste** (`struct '>i'`), l'ordre de `RandomAccessFile` et de
+  `DataOutputStream` en Java : un fichier écrit par la version Java se relit
+  tel quel ici. Le sujet n'impose pas l'ordre ; il se change en une ligne
+  (`ORDRE_OCTETS` dans `table_disque.py`). Un tuple de A attributs occupe 4A octets et
   le tuple n°i commence à **offset(i) = i × A × 4**.
 - **`<nom>.tbl.meta`** : petit fichier texte qui contient A. Le nombre de
   tuples se déduit de la taille du fichier : taille / 4A.
 - **`TableDisque`** :
-  - `creer` / `depuis_operateur` / `ajouter` : écriture des tuples ;
-  - `encoder` / `decoder` : (dé)sérialisation ;
+  - `creer` / `depuis_operateur` / `ajouter` / `ajouter_plusieurs` : écriture
+    des tuples (`ajouter_plusieurs` n'ouvre le fichier qu'une fois et n'écrit
+    rien si un tuple est invalide) ;
+  - `encoder` / `decoder` : (dé)sérialisation ; une valeur hors de
+    [−2³¹, 2³¹−1] lève `ValueError` ;
+  - `signature()` : (taille, date de modification), pour détecter qu'un
+    fichier a changé ; `nb_tuples()` et `FullScanDisque` lèvent `IOError` si
+    la taille n'est pas un multiple de 4A (fichier tronqué) ;
   - `ouvrir_lecture` : ouverture du fichier en lecture ;
   - `lire_tuple(f, i)` : accès direct par `seek(offset(i))`.
 - **Choix de l'API** : objets fichiers binaires et module `struct`.
@@ -77,7 +89,7 @@ sources que par `open()/next()/close()`. On peut donc enchaîner, par exemple,
     de 8 Kio, ce qui fausserait l'expérience de l'étape 4.
 - **Tests** : fichier vide, fichier d'un tuple, fichier de plusieurs tuples,
   tuples relus identiques aux tuples écrits, réouverture, valeurs extrêmes
-  ±2³¹.
+  ±2³¹, valeur hors plage, fichier tronqué, métadonnée illisible.
 
 ## 5. Lecture par blocs et instrumentation (étape 4)
 
@@ -95,18 +107,18 @@ Un compteur `octets_lus` mesure le volume lu (§4.4). Les compteurs sont
 cumulés d'une réouverture à l'autre, ce qui montre le coût d'une source
 relue par une jointure ; `reset_compteurs()` les remet à zéro.
 
-**Résultats : 10 000 tuples de 5 attributs (200 000 octets), médiane de 5 parcours**
+**Résultats : 10 000 tuples de 5 attributs (200 000 octets), médiane de 5 parcours** (Python 3.9, `resultats_blocs.txt`)
 
 | Tuples/bloc | Blocs attendus | Blocs chargés | Tuples décodés | Temps (ms) | Débit (tuples/s) |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 10 000 | 10 000 | 10 000 | 31,8 | 314 000 |
-| 10 | 1 000 | 1 000 | 10 000 | 9,7 | 1 033 000 |
-| 100 | 100 | 100 | 10 000 | 7,6 | 1 310 000 |
-| 500 | 20 | 20 | 10 000 | 7,0 | 1 429 000 |
-| 1000 | 10 | 10 | 10 000 | 6,9 | 1 441 000 |
+| 1 | 10 000 | 10 000 | 10 000 | 36,0 | 278 000 |
+| 10 | 1 000 | 1 000 | 10 000 | 16,9 | 592 000 |
+| 100 | 100 | 100 | 10 000 | 15,4 | 650 000 |
+| 500 | 20 | 20 | 10 000 | 15,1 | 663 000 |
+| 1000 | 10 | 10 | 10 000 | 15,1 | 664 000 |
 
 À titre de référence, le même parcours en mémoire (`FullScanTableMemoire`)
-prend 1,5 ms. Les résultats sur 100 000 tuples sont dans
+prend 4,2 ms. Les résultats sur 100 000 tuples sont dans
 `resultats_blocs.txt`. Les temps varient d'une machine à l'autre ; les
 compteurs, eux, sont exacts.
 
@@ -115,13 +127,13 @@ compteurs, eux, sont exacts.
   blocs vérifie exactement N_blocs = ⌈N_tuples / T⌉.
 - Chaque chargement coûte un appel système et un appel Python, quelle que
   soit sa taille. Passer de 1 à 10 tuples par bloc divise donc le temps
-  par 3,3.
+  par 2,1.
 - Au-delà d'environ 100 tuples par bloc, le gain devient marginal. Le temps
   est alors dominé par le décodage des tuples, qui reste fixé à N, et le
   fichier est déjà dans le cache du système d'exploitation.
 - Sur un vrai disque sans cache, le gain des gros blocs serait bien plus
   marqué. En contrepartie, un bloc plus grand occupe plus de mémoire tampon.
-- Le parcours disque reste environ 5 fois plus lent que le parcours mémoire,
+- Le parcours disque reste environ 3,5 fois plus lent que le parcours mémoire,
   à cause de la lecture et de la désérialisation.
 
 ## 6. Index par hachage et jointure indexée (étapes 5 et 6)
@@ -147,15 +159,18 @@ parcours complets, soit Ng × Nd comparaisons, on fait Ng recherches en O(1)
 et autant de relectures que de résultats.
 
 Si l'index n'existe pas, `open()` le construit et ce coût est compté dans le
-total. Résultats avec 1000 × 1000 tuples et des blocs de 100
+total. Si le fichier a changé depuis la construction (tuple ajouté), l'index
+est **périmé** : `est_perime()` le détecte (signature du fichier) et
+`open()` le reconstruit, pour ne jamais lire de mauvaises positions.
+`rechercher` renvoie une copie : l'appelant ne peut pas corrompre l'index. Résultats avec 1000 × 1000 tuples et des blocs de 100
 (`resultats_jointures.txt`) :
 
 | Jointure | Clés dans [0,500[ : 1 985 résultats | Clés dans [0,10[ : 100 309 résultats |
 |---|---:|---:|
-| Double boucle (10 000 blocs internes, 10⁶ comparaisons) | 960 ms | 958 ms |
-| Index : construction seule (1 parcours, 10 blocs) | 1,0 ms | 0,9 ms |
-| Index : total, construction incluse | 10 ms | 405 ms |
-| Tri-fusion (en mémoire) | 4,5 ms | 70 ms |
+| Double boucle (10 000 blocs internes, 10⁶ comparaisons) | 1 779 ms | 1 813 ms |
+| Index : construction seule (1 parcours, 10 blocs) | 1,9 ms | 1,8 ms |
+| Index : total, construction incluse | 13,5 ms | 461 ms |
+| Tri-fusion (en mémoire) | 7,5 ms | 147 ms |
 
 **Analyse :**
 - Le coût de la double boucle ne dépend pas de la sélectivité.
@@ -183,16 +198,31 @@ total. Résultats avec 1000 × 1000 tuples et des blocs de 100
   - **Coût avec un index ordonné (B+)** ou des relations déjà triées : on
     saute le tri et il ne reste que la fusion linéaire.
 - **Optimiseur (7)** : un `Catalogue` enregistre les index disponibles.
-  `Optimiseur.optimiser(plan)` parcourt l'arbre récursivement et remplace
-  chaque `JointureDoubleBoucle` dont un côté est un `FullScanDisque` indexé
-  sur l'attribut de jointure par une `JointureIndex`.
-  - Si l'index est à gauche, l'option `interne_a_gauche` conserve le format
-    « gauche puis droite ».
-  - Si les deux côtés sont indexés, la plus grande table devient la relation
-    interne.
-  - Les autres opérateurs sont reconstruits avec leurs enfants optimisés.
+  `Optimiseur.optimiser(plan)` parcourt l'arbre récursivement. Pour chaque
+  `JointureDoubleBoucle` dont un côté est un `FullScanDisque` indexé sur
+  l'attribut de jointure, il **compare les coûts estimés** de trois plans
+  (double boucle, index à droite, index à gauche avec `interne_a_gauche`
+  pour garder le format « gauche puis droite ») et ne réécrit que si l'index
+  est strictement moins cher : c'est le « possible **et pertinent** » du
+  sujet. Il ne modifie jamais l'arbre d'origine ; `reecritures` liste les
+  remplacements et `decisions` toutes les comparaisons chiffrées.
+  - **Modèle de coût** (unité : un tuple lu séquentiellement et comparé) :
+    double boucle = Ng × Nd ; jointure indexée = Next + Next × Nint / V × 4
+    (+ Nint si l'index doit être construit). V est le nombre de clés de
+    l'index, donc Next × Nint / V le nombre estimé de résultats ; 4 est le
+    coût relatif d'un accès direct, tiré de `resultats_jointures.txt`
+    (rapport mesuré de 2,5 à 4 selon la machine ; on prend 4, côté prudent).
+  - **Cardinalités** : taille réelle d'un scan ; un filtre garde 10 % ;
+    une projection garde tout ; une jointure ≈ Ng × Nd / max(Ng, Nd).
+    Ce sont des heuristiques.
+  - **Ce que le modèle prédit** (voir `exemples_execution.txt`) : sur
+    4 × 4 tuples, la double boucle (16) bat l'index (25) et le plan est
+    conservé ; sur 300 × 300 tuples avec 30 clés, l'index (12 600) bat la
+    double boucle (90 000) ; si toutes les lignes ont la même clé, l'index
+    (40 200) perd contre la double boucle (10 000), comme le montrent les
+    mesures à faible sélectivité.
   - Les tests vérifient que le plan optimisé donne le même résultat que le
-    plan initial.
+    plan initial, et les choix du modèle dans les deux sens.
 
 ## 8. Réponses aux questions de synthèse
 
@@ -220,18 +250,58 @@ total. Résultats avec 1000 × 1000 tuples et des blocs de 100
 ## 9. Limites
 
 - L'index est en mémoire et non persistant ; c'est du hachage, donc il
-  ne permet pas les recherches par intervalle.
+  ne permet pas les recherches par intervalle. Un index périmé est
+  reconstruit en entier (pas de mise à jour incrémentale).
 - Il n'y a pas de gestionnaire de tampons partagé.
-- Seuls des entiers 32 bits sont gérés, et un seul écrivain à la fois.
+- Seuls des entiers 32 bits sont gérés (une valeur hors plage est refusée),
+  et un seul écrivain à la fois.
 - La tri-fusion tient les relations en mémoire.
 - L'optimiseur ne reconnaît que les index posés directement sur un
-  `FullScanDisque` et n'a pas de modèle de coût.
+  `FullScanDisque` (un filtre intercalé les masque) ; ses cardinalités sont
+  des heuristiques ; il ne compare que double boucle et jointure indexée.
+- Architecture : les opérateurs n'utilisent leurs sources que par
+  `open/next/close`. Seuls le `Catalogue` et l'`Optimiseur`, dont le rôle est
+  d'inspecter et de reconstruire l'arbre, lisent des attributs d'opérateurs
+  (`op.table`, `op.opg`, `op.s`…). Les jointures indexées lisent aussi la table
+  interne, mais par l'index, comme le prévoit le sujet.
 
 ## 10. Utilisation de l'IA
 
-Le code, les tests et ce README ont été produits par un assistant IA
-(Claude, d'Anthropic), à partir du sujet et du squelette fourni, soit environ
-**100 % du code ajouté**. Le binôme doit relire, exécuter et comprendre
-l'ensemble avant la démonstration, et **compléter cette section** avec ce
-qu'il a lui-même vérifié, modifié ou réécrit, et les proportions
-correspondantes.
+**Déclaration (le sujet l'exige dans le compte-rendu avant la démonstration).**
+Le code, les tests, les expériences et ce README ont été produits par un
+assistant IA (Claude, d'Anthropic) à partir du sujet et du squelette fourni,
+en deux passes : une réalisation des étapes 1 à 7, puis une passe de
+correction (robustesse des fichiers ouverts, index périmé, validations,
+optimiseur à base de coût, tests supplémentaires). Cela représente
+**environ 100 % du code ajouté**. L'IA a exécuté les tests et les
+expériences ; les résultats chiffrés viennent de ces exécutions.
+
+**À compléter par le binôme avant la démonstration.** Seules des personnes
+peuvent dire ce qu'elles ont relu, exécuté, modifié ou réécrit ; ce tableau
+est volontairement laissé vide.
+
+| Partie | Écrit par l'IA | Relu / exécuté par nous | Modifié ou réécrit par nous | Part de notre travail |
+|---|---|---|---|---|
+| Projection, double boucle (1-2) | oui | à remplir | à remplir | à remplir |
+| `TableDisque`, `FullScanDisque` (3-4) | oui | à remplir | à remplir | à remplir |
+| Index, jointure indexée (5-6) | oui | à remplir | à remplir | à remplir |
+| Tri-fusion, optimiseur (6 bis, 7) | oui | à remplir | à remplir | à remplir |
+| Tests et expériences | oui | à remplir | à remplir | à remplir |
+
+## 11. Pour la démonstration
+
+Chaque membre doit pouvoir expliquer au moins une partie, justifier les
+compteurs, prévoir l'effet d'un changement de paramètre et citer les limites
+(§9). Repères vérifiables avec `python -m bd.experience_blocs` :
+
+- Si la taille de bloc T passe de 10 à 100 sur 10 000 tuples : blocs chargés
+  1 000 → 100 (⌈N/T⌉) ; tuples décodés inchangés (10 000) ; `appels_next`
+  inchangé (10 001) ; octets lus inchangés (200 000) ; temps un peu plus
+  court, le gain se tasse vite car le décodage domine.
+- `appels_next` vaut N + 1 car l'appel qui renvoie `None` est compté.
+- Une jointure double boucle de Ng × Nd tuples relit la droite Ng fois :
+  Ng × ⌈Nd/T⌉ blocs. Passer T de 100 à 1000 sur 1 000 × 1 000 tuples fait
+  tomber ces blocs de 10 000 à 1 000.
+- L'index n'est pas toujours gagnant : avec peu de clés distinctes, chaque
+  résultat coûte un accès direct (le test `test_cle_unique_double_boucle_conservee`
+  le montre), et l'optimiseur le sait.
