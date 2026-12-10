@@ -1,0 +1,16 @@
+R : 1000 tuples, S : 1000 tuples, clés dans [0, 500[, blocs de 100 tuples
+
+| Stratégie | Résultats | Tuples lus (R / S) | Blocs (R / S) | Comparaisons ou recherches | Temps (ms) |
+|---|---:|---:|---:|---:|---:|
+| Double boucle | 1985 | 1000 / 1000000 | 10 / 10000 | 1000000 comparaisons | 959.6 |
+| Index (construction) | – | – / 1000 | – / 10 | 437 clés | 1.0 |
+| Index (total, construction incluse) | 1985 | 1000 / 2985 | 10 / 10 + 1985 accès directs | 1000 recherches | 10.3 |
+| Tri-fusion (mémoire) | 1985 | 1000 / 1000 | – | – | 4.5 |
+R : 1000 tuples, S : 1000 tuples, clés dans [0, 10[, blocs de 100 tuples
+
+| Stratégie | Résultats | Tuples lus (R / S) | Blocs (R / S) | Comparaisons ou recherches | Temps (ms) |
+|---|---:|---:|---:|---:|---:|
+| Double boucle | 100309 | 1000 / 1000000 | 10 / 10000 | 1000000 comparaisons | 957.7 |
+| Index (construction) | – | – / 1000 | – / 10 | 10 clés | 0.9 |
+| Index (total, construction incluse) | 100309 | 1000 / 101309 | 10 / 10 + 100309 accès directs | 1000 recherches | 405.3 |
+| Tri-fusion (mémoire) | 100309 | 1000 / 1000 | – | – | 69.9 |
