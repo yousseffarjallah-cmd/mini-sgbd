@@ -16,6 +16,8 @@ class JointureDoubleBoucle(Operateur):
 
     def __init__(self, op_gauche: Operateur, op_droite: Operateur,
                  colonne_gauche: int, colonne_droite: int):
+        if colonne_gauche < 0 or colonne_droite < 0:
+            raise ValueError("les colonnes de jointure doivent être >= 0")
         self.opg = op_gauche
         self.opd = op_droite
         self.cg = colonne_gauche

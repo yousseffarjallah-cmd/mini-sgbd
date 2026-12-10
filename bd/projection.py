@@ -15,8 +15,14 @@ class Projection(Operateur):
     """
 
     def __init__(self, source: Operateur, indices: Sequence[int]):
+        indices = list(indices)
+        if not indices:
+            raise ValueError("une projection doit conserver au moins un attribut")
+        if any(not isinstance(i, int) or i < 0 for i in indices):
+            raise ValueError(f"indices d'attributs invalides : {indices} "
+                             "(entiers >= 0 attendus)")
         self.s = source
-        self.indices = list(indices)
+        self.indices = indices
 
     def open(self) -> None:
         self.s.open()

@@ -95,15 +95,24 @@ JointureTriFusion(FullScanDisque(TableDisque(emp.tbl), bloc=2), FullScanDisque(T
    A0 : 2 A1 : 20 A2 : 20 A3 : 2 
   -> 5 tuple(s)
 
-=== Étape 7 : optimiseur
+=== Étape 7 : optimiseur, très petites tables (4 x 4 tuples)
    plan initial : Projection(JointureDoubleBoucle(FullScanDisque(TableDisque(emp.tbl), bloc=2), FullScanDisque(TableDisque(serv.tbl), bloc=2), G.A1=D.A0), [0, 3])
-   plan optimisé: Projection(JointureIndex(FullScanDisque(TableDisque(emp.tbl), bloc=2), IndexHachage(TableDisque(serv.tbl), A0), E.A1=I.A0), [0, 3])
+   plan optimisé: Projection(JointureDoubleBoucle(FullScanDisque(TableDisque(emp.tbl), bloc=2), FullScanDisque(TableDisque(serv.tbl), bloc=2), G.A1=D.A0), [0, 3])
+   décision     : G.A1=D.A0 (Ng≈4, Nd≈4) : double boucle=16, index droite=25 => double boucle conservée
+   (à cette taille la double boucle coûte moins qu'un accès par l'index : pas de réécriture)
 
-=== Étape 7 : exécution du plan optimisé (id_employe, etage)
-Projection(JointureIndex(FullScanDisque(TableDisque(emp.tbl), bloc=2), IndexHachage(TableDisque(serv.tbl), A0), E.A1=I.A0), [0, 3])
-   A0 : 1 A1 : 1 
-   A0 : 1 A1 : 5 
-   A0 : 2 A1 : 2 
-   A0 : 3 A1 : 1 
-   A0 : 3 A1 : 5 
-  -> 5 tuple(s)
+=== Étape 7 : optimiseur, tables de 300 tuples, clés dans [0, 30[
+   plan initial : Projection(JointureDoubleBoucle(FullScanDisque(TableDisque(a.tbl), bloc=50), FullScanDisque(TableDisque(b.tbl), bloc=50), G.A1=D.A0), [0, 3])
+   plan optimisé: Projection(JointureIndex(FullScanDisque(TableDisque(a.tbl), bloc=50), IndexHachage(TableDisque(b.tbl), A0), E.A1=I.A0), [0, 3])
+   décision     : G.A1=D.A0 (Ng≈300, Nd≈300) : double boucle=90000, index droite=12600 => jointure indexée
+
+=== Étape 7 : plan initial
+Projection(JointureDoubleBoucle(FullScanDisque(TableDisque(a.tbl), bloc=50), FullScanDisque(TableDisque(b.tbl), bloc=50), G.A1=D.A0), [0, 3])
+  -> 2958 tuple(s)
+
+=== Étape 7 : plan optimisé
+Projection(JointureIndex(FullScanDisque(TableDisque(a.tbl), bloc=50), IndexHachage(TableDisque(b.tbl), A0), E.A1=I.A0), [0, 3])
+  -> 2958 tuple(s)
+
+=== Étape 7 : optimiseur, une seule clé (toutes les lignes se joignent)
+   décision     : G.A1=D.A0 (Ng≈100, Nd≈100) : double boucle=10000, index droite=40200 => double boucle conservée

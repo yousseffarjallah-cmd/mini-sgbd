@@ -25,6 +25,8 @@ class JointureIndex(Operateur):
 
     def __init__(self, op_externe: Operateur, index_interne: IndexHachage,
                  colonne_externe: int, interne_a_gauche: bool = False):
+        if colonne_externe < 0:
+            raise ValueError("la colonne de jointure doit être >= 0")
         self.ope = op_externe
         self.index = index_interne
         self.ce = colonne_externe
@@ -37,16 +39,22 @@ class JointureIndex(Operateur):
         self.tuples_internes_lus = 0
 
     def open(self) -> None:
-        if not self.index.construit:
-            self.index.construire()
+        self.close()                 # open() sans close() : pas de fuite de fichier
+        self.index.assurer_a_jour()  # construit ou reconstruit si périmé
         self.ope.open()
-        self.f = self.index.table.ouvrir_lecture()
+        try:
+            self.f = self.index.table.ouvrir_lecture()
+        except Exception:
+            self.ope.close()         # on ne laisse pas l'externe ouvert
+            raise
         self.courant = None
         self.positions, self.i = [], 0
         self.recherches = 0
         self.tuples_internes_lus = 0
 
     def next(self) -> Optional[Tuple]:
+        if self.f is None:
+            raise RuntimeError("next() appelé avant open()")
         while self.i >= len(self.positions):      # plus de correspondant en attente
             self.courant = self.ope.next()
             if self.courant is None:
@@ -66,6 +74,8 @@ class JointureIndex(Operateur):
         if self.f is not None:
             self.f.close()
             self.f = None
+        self.courant = None
+        self.positions, self.i = [], 0
 
     def __str__(self) -> str:
         return (f"JointureIndex({self.ope}, {self.index}, "

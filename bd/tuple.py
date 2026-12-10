@@ -29,8 +29,10 @@ class Tuple:
     def __eq__(self, autre: object) -> bool:
         return isinstance(autre, Tuple) and self.att == autre.att
 
-    def __hash__(self) -> int:
-        return hash(tuple(self.att))
+    # Objet mutable comparé par valeur : il n'est donc volontairement PAS
+    # hachable (un hash qui change avec att corromprait set/dict). Pour
+    # compter ou ensembler des tuples, utiliser tuple(t.att).
+    __hash__ = None  # type: ignore[assignment]
 
     def __repr__(self) -> str:
         return f"Tuple({self.att})"

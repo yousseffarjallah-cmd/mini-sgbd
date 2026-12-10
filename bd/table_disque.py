@@ -2,8 +2,10 @@
 
 Format (imposé par le sujet, documenté dans le README) :
   * fichier de données `<nom>.tbl` : les tuples les uns à la suite des autres,
-    chaque attribut est un entier signé sur 4 octets, petit-boutiste
-    (struct '<i'). Aucun en-tête : un tuple de A attributs occupe 4A octets
+    chaque attribut est un entier signé sur 4 octets, gros-boutiste
+    (struct '>i', « ordre réseau », celui de RandomAccessFile/DataOutputStream
+    en Java : un fichier écrit par la version Java se relit tel quel en
+    Python). Aucun en-tête : un tuple de A attributs occupe 4A octets
     et le tuple n°i (à partir de 0) commence à l'offset i * A * 4.
   * métadonnée `<nom>.tbl.meta` : un fichier texte contenant le nombre
     d'attributs A. Le nombre de tuples se déduit de la taille du fichier.
@@ -22,6 +24,8 @@ from .operateur import Operateur
 from .tuple import Tuple
 
 TAILLE_INT = 4  # octets par attribut
+ORDRE_OCTETS = ">"  # gros-boutiste, comme Java ; "<" donnerait du petit-boutiste
+INT_MIN, INT_MAX = -2**31, 2**31 - 1
 
 
 class TableDisque:
@@ -30,12 +34,15 @@ class TableDisque:
         """Ouvre (nb_att=None : lu dans la métadonnée) ou décrit une table."""
         self.chemin = chemin
         if nb_att is None:
-            with open(self.chemin_meta, "r", encoding="ascii") as f:
-                nb_att = int(f.read().strip())
+            try:
+                with open(self.chemin_meta, "r", encoding="ascii") as f:
+                    nb_att = int(f.read().strip())
+            except (OSError, ValueError) as e:
+                raise IOError(f"métadonnée illisible : {self.chemin_meta} ({e})") from e
         if nb_att <= 0:
             raise ValueError("une table doit avoir au moins un attribut")
         self.nb_att = nb_att
-        self.format = struct.Struct("<" + "i" * nb_att)  # un tuple complet
+        self.format = struct.Struct(ORDRE_OCTETS + "i" * nb_att)  # un tuple complet
         self.lectures_directes = 0   # tuples relus par position (étape 6)
 
     # --- métadonnées --------------------------------------------------------
@@ -53,7 +60,17 @@ class TableDisque:
         return i * self.taille_tuple
 
     def nb_tuples(self) -> int:
-        return os.path.getsize(self.chemin) // self.taille_tuple
+        taille = os.path.getsize(self.chemin)
+        if taille % self.taille_tuple != 0:
+            raise IOError(f"{self.chemin} : {taille} octets, ce n'est pas un "
+                          f"multiple de {self.taille_tuple} (fichier tronqué ?)")
+        return taille // self.taille_tuple
+
+    def signature(self) -> tuple:
+        """(taille, date de modification) du fichier : change dès qu'on y écrit.
+        Sert aux index à détecter qu'ils sont périmés."""
+        st = os.stat(self.chemin)
+        return (st.st_size, st.st_mtime_ns)
 
     # --- écriture -----------------------------------------------------------
     @staticmethod
@@ -83,15 +100,26 @@ class TableDisque:
 
     def ajouter(self, t: Tuple) -> None:
         """Ajoute un tuple en fin de fichier."""
+        self.ajouter_plusieurs([t])
+
+    def ajouter_plusieurs(self, tuples: Iterable[Tuple]) -> None:
+        """Ajoute plusieurs tuples en fin de fichier avec une seule ouverture.
+        Tout est encodé (donc validé) avant d'écrire : si un tuple est
+        invalide, rien n'est écrit."""
+        donnees = b"".join(self.encoder(t) for t in tuples)
         with open(self.chemin, "ab") as f:
-            f.write(self.encoder(t))
+            f.write(donnees)
 
     # --- (dé)sérialisation --------------------------------------------------
     def encoder(self, t: Tuple) -> bytes:
         if len(t.att) != self.nb_att:
             raise ValueError(f"tuple de {len(t.att)} attributs, "
                              f"{self.nb_att} attendus")
-        return self.format.pack(*t.att)
+        try:
+            return self.format.pack(*t.att)
+        except struct.error as e:
+            raise ValueError(f"valeur hors de [{INT_MIN}, {INT_MAX}] dans "
+                             f"{t.att}") from e
 
     def decoder(self, donnees: bytes, debut: int = 0) -> Tuple:
         """Reconstruit le tuple qui commence à l'octet `debut` de `donnees`."""

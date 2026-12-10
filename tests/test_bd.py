@@ -13,14 +13,17 @@ from bd import (Catalogue, FiltreEgalite, FullScanDisque, FullScanTableMemoire, 
                 IndexHachage, JointureDoubleBoucle, JointureIndex,
                 JointureTriFusion, Optimiseur, Projection, RechercheIndex,
                 TableDisque, TableMemoire, Tuple)
+from bd.optimiseur import estimer_cardinalite  # noqa: E402
 
 
 def tout(op):
     op.open()
     res = []
-    while (t := op.next()) is not None:
-        res.append(t.att)
-    op.close()
+    try:
+        while (t := op.next()) is not None:
+            res.append(t.att)
+    finally:
+        op.close()          # même si next() lève (fichier tronqué, etc.)
     return res
 
 
@@ -109,7 +112,7 @@ class TestTableDisque(AvecRepertoire):
         self.assertEqual(os.path.getsize(t.chemin), 2 * 3 * 4)
         self.assertEqual(t.offset(1), 12)
         with open(t.chemin, "rb") as f:
-            self.assertEqual(f.read(4), (1).to_bytes(4, "little", signed=True))
+            self.assertEqual(f.read(4), (1).to_bytes(4, "big", signed=True))  # gros-boutiste
         self.assertEqual(TableDisque(t.chemin).nb_att, 3)   # métadonnée relue
 
     def test_fichier_vide_un_plusieurs(self):
@@ -270,6 +273,230 @@ class TestOptimiseur(AvecRepertoire):
         cat = Catalogue()
         cat.enregistrer(IndexHachage(td, 1))
         self.assertNotIn("JointureIndex", str(Optimiseur(cat).optimiser(plan())))
+
+
+class TestTuple(unittest.TestCase):
+    def test_egalite_par_valeur_et_non_hachable(self):
+        self.assertEqual(Tuple.depuis_liste([1, 2]), Tuple.depuis_liste([1, 2]))
+        self.assertNotEqual(Tuple.depuis_liste([1, 2]), Tuple.depuis_liste([2, 1]))
+        with self.assertRaises(TypeError):          # objet mutable : pas de hash
+            hash(Tuple.depuis_liste([1]))
+        self.assertEqual(Tuple.concat(Tuple.depuis_liste([1]), Tuple.depuis_liste([2, 3])).att,
+                         [1, 2, 3])
+
+
+class TestValidations(AvecRepertoire):
+    def test_projection_indices_invalides(self):
+        src = FullScanTableMemoire(table_mem(2, [[1, 2]]))
+        for mauvais in ([], [-1], [0, -2], ["a"]):
+            with self.assertRaises(ValueError):
+                Projection(src, mauvais)
+
+    def test_colonnes_de_jointure_negatives(self):
+        a, b = FullScanTableMemoire(TableMemoire(1)), FullScanTableMemoire(TableMemoire(1))
+        for classe in (JointureDoubleBoucle, JointureTriFusion):
+            with self.assertRaises(ValueError):
+                classe(a, b, -1, 0)
+        t = self.disque("t.tbl", 1, [[1]])
+        with self.assertRaises(ValueError):
+            JointureIndex(a, IndexHachage(t, 0), -1)
+
+    def test_valeur_hors_plage_et_ecriture_atomique(self):
+        t = self.disque("t.tbl", 2, [[1, 2]])
+        taille = os.path.getsize(t.chemin)
+        for v in (2**31, -2**31 - 1):
+            with self.assertRaises(ValueError):
+                t.ajouter(Tuple.depuis_liste([0, v]))
+        with self.assertRaises(ValueError):          # le 2e est invalide : rien n'est écrit
+            t.ajouter_plusieurs([Tuple.depuis_liste([3, 4]), Tuple.depuis_liste([5, 2**31])])
+        self.assertEqual(os.path.getsize(t.chemin), taille)
+
+    def test_ajouter_plusieurs(self):
+        t = self.disque("t.tbl", 2, [[1, 2]])
+        t.ajouter_plusieurs(Tuple.depuis_liste([i, i]) for i in range(3, 6))
+        self.assertEqual(tout(FullScanDisque(t, 2)), [[1, 2], [3, 3], [4, 4], [5, 5]])
+        self.assertEqual(t.nb_tuples(), 4)
+
+    def test_fichier_tronque_et_meta_illisible(self):
+        t = self.disque("t.tbl", 2, [[1, 2], [3, 4]])
+        with open(t.chemin, "ab") as f:
+            f.write(b"\x00\x00")                     # 2 octets en trop
+        with self.assertRaises(IOError):
+            t.nb_tuples()
+        with self.assertRaises(IOError):
+            tout(FullScanDisque(t, 10))
+        with open(t.chemin_meta, "w") as f:
+            f.write("pas un nombre")
+        with self.assertRaises(IOError):
+            TableDisque(t.chemin)
+        with self.assertRaises(IOError):
+            TableDisque(os.path.join(self.rep, "absent.tbl"))
+
+    def test_signature_change_a_l_ecriture(self):
+        t = self.disque("t.tbl", 1, [[1]])
+        avant = t.signature()
+        t.ajouter(Tuple.depuis_liste([2]))
+        self.assertNotEqual(avant, t.signature())
+
+
+class TestCyclesDeVie(AvecRepertoire):
+    """open() sans close() ne doit pas fuir de fichier ; next() avant open() échoue."""
+
+    def operateurs(self):
+        g = self.disque("g.tbl", 2, [[1, 1], [2, 2]])
+        d = self.disque("d.tbl", 2, [[1, 5], [2, 6]])
+        idx = IndexHachage(d, 0)
+        return {
+            "scan": FullScanDisque(g, 1),
+            "recherche": RechercheIndex(idx, 1),
+            "jointure_index": JointureIndex(FullScanDisque(g, 1), idx, 0),
+            "tri_fusion": JointureTriFusion(FullScanDisque(g, 1), FullScanDisque(d, 1), 0, 0),
+        }
+
+    def test_next_avant_open(self):
+        for nom, op in self.operateurs().items():
+            with self.subTest(nom), self.assertRaises(RuntimeError):
+                op.next()
+
+    def test_double_open_ferme_l_ancien_fichier(self):
+        ops = self.operateurs()
+        for nom in ("scan", "recherche", "jointure_index"):
+            op = ops[nom]
+            op.open()
+            premier = op.f
+            op.open()                      # pas de close() entre les deux
+            self.assertTrue(premier.closed, nom)
+            self.assertFalse(op.f.closed, nom)
+            op.close()
+            self.assertIsNone(op.f, nom)
+
+    def test_reutilisation_apres_close(self):
+        for nom, op in self.operateurs().items():
+            premier = tout(op)
+            self.assertEqual(premier, tout(op), nom)
+
+
+class TestFraicheurIndex(AvecRepertoire):
+    def test_index_perime_reconstruit_par_les_operateurs(self):
+        t = self.disque("t.tbl", 2, [[1, 10], [2, 20]])
+        idx = IndexHachage(t, 0).construire()
+        self.assertFalse(idx.est_perime())
+        t.ajouter(Tuple.depuis_liste([1, 30]))
+        self.assertTrue(idx.est_perime())
+        self.assertEqual(tout(RechercheIndex(idx, 1)), [[1, 10], [1, 30]])   # reconstruit
+        self.assertFalse(idx.est_perime())
+        self.assertFalse(idx.assurer_a_jour())                                # déjà à jour
+
+    def test_jointure_index_voit_les_ajouts(self):
+        g = self.disque("g.tbl", 1, [[1], [2]])
+        d = self.disque("d.tbl", 1, [[1]])
+        idx = IndexHachage(d, 0)
+        ji = JointureIndex(FullScanDisque(g, 2), idx, 0)
+        self.assertEqual(tout(ji), [[1, 1]])
+        d.ajouter(Tuple.depuis_liste([2]))
+        self.assertEqual(tout(ji), [[1, 1], [2, 2]])
+
+    def test_rechercher_renvoie_une_copie(self):
+        t = self.disque("t.tbl", 1, [[5], [5]])
+        idx = IndexHachage(t, 0).construire()
+        idx.rechercher(5).append(99)
+        idx.rechercher(5).clear()
+        self.assertEqual(idx.rechercher(5), [0, 1])
+
+
+class TestOptimiseurCout(AvecRepertoire):
+    def tables(self, g, d):
+        return self.disque("g.tbl", 2, g), self.disque("d.tbl", 2, d)
+
+    @staticmethod
+    def plan(tg, td, filtre=False):
+        sg = FullScanDisque(tg, 8)
+        if filtre:
+            sg = FiltreEgalite(sg, 0, 1)
+        return JointureDoubleBoucle(sg, FullScanDisque(td, 8), 1, 0)
+
+    def test_tres_petites_tables_double_boucle_conservee(self):
+        tg, td = self.tables([[1, 10], [2, 20], [3, 10], [4, 99]],
+                             [[10, 1], [20, 2], [10, 5], [30, 3]])
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(td, 0))
+        opt = Optimiseur(cat)
+        p = opt.optimiser(self.plan(tg, td))
+        self.assertIsInstance(p, JointureDoubleBoucle)
+        self.assertEqual(opt.reecritures, [])
+        self.assertIn("double boucle conservée", opt.decisions[0])
+
+    def test_cle_unique_double_boucle_conservee(self):
+        tg, td = self.tables([[0, 7]] * 100, [[7, 0]] * 100)   # 10 000 résultats
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(td, 0))
+        opt = Optimiseur(cat)
+        self.assertIsInstance(opt.optimiser(self.plan(tg, td)), JointureDoubleBoucle)
+
+    def test_selective_jointure_indexee_et_resultats_identiques(self):
+        random.seed(8)
+        tg, td = self.tables([[i, random.randrange(50)] for i in range(300)],
+                             [[random.randrange(50), i] for i in range(300)])
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(td, 0))
+        opt = Optimiseur(cat)
+        original = self.plan(tg, td)
+        avant = str(original)
+        p = opt.optimiser(original)
+        self.assertIsInstance(p, JointureIndex)
+        self.assertEqual(len(opt.reecritures), 1)
+        self.assertEqual(str(original), avant)                  # arbre initial intact
+        self.assertEqual(tout(p), tout(original))
+
+    def test_deux_index_choix_du_moins_cher(self):
+        random.seed(2)
+        g = [[i, 3] for i in range(60)]                          # G.A1 : 1 seule valeur
+        d = [[random.randrange(20), i] for i in range(80)]       # D.A0 : 20 valeurs
+        tg, td = self.tables(g, d)
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(tg, 1))
+        cat.enregistrer(IndexHachage(td, 0))
+        p = Optimiseur(cat).optimiser(self.plan(tg, td))
+        self.assertIsInstance(p, JointureIndex)
+        self.assertEqual(p.index.table.chemin, td.chemin)        # interne = D (V=20)
+        self.assertFalse(p.interne_a_gauche)
+
+        g = [[i, random.randrange(20)] for i in range(60)]       # symétrique : G a V=20…
+        d = [[3, i] for i in range(80)]                          # …et D.A0 n'a qu'une valeur
+        tg, td = self.tables(g, d)
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(tg, 1))
+        cat.enregistrer(IndexHachage(td, 0))
+        p = Optimiseur(cat).optimiser(self.plan(tg, td))
+        self.assertIsInstance(p, JointureIndex)
+        self.assertEqual(p.index.table.chemin, tg.chemin)        # interne = G
+        self.assertTrue(p.interne_a_gauche)
+
+    def test_filtre_intercale_masque_l_index_mais_resultat_correct(self):
+        random.seed(6)
+        tg, td = self.tables([[random.randrange(3), random.randrange(10)] for _ in range(200)],
+                             [[random.randrange(10), i] for i in range(200)])
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(td, 0))
+        opt = Optimiseur(cat)
+        # l'index est sur la droite, directement sous la jointure : réécrit
+        # même si la gauche est un filtre
+        p = opt.optimiser(self.plan(tg, td, filtre=True))
+        self.assertEqual(Counter(map(tuple, tout(p))),
+                         Counter(map(tuple, tout(self.plan(tg, td, filtre=True)))))
+        # mais un index sur la gauche, masquée par le filtre, n'est pas vu
+        cat = Catalogue()
+        cat.enregistrer(IndexHachage(tg, 1))
+        p = Optimiseur(cat).optimiser(self.plan(tg, td, filtre=True))
+        self.assertIsInstance(p, JointureDoubleBoucle)
+
+    def test_estimation_des_cardinalites(self):
+        t = self.disque("t.tbl", 2, [[i, i % 5] for i in range(100)])
+        m = table_mem(1, [[i] for i in range(40)])
+        self.assertEqual(estimer_cardinalite(FullScanDisque(t, 10)), 100)
+        self.assertEqual(estimer_cardinalite(FullScanTableMemoire(m)), 40)
+        self.assertEqual(estimer_cardinalite(Projection(FullScanDisque(t, 10), [0])), 100)
+        self.assertAlmostEqual(estimer_cardinalite(FiltreEgalite(FullScanDisque(t, 10), 1, 0)), 10)
 
 
 if __name__ == "__main__":
